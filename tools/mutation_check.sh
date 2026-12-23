@@ -1854,7 +1854,10 @@ MUTATIONS=(
 "review-statistics-start-count-poll|components/alpha_hwr/alpha_hwr.cpp|start_count_sensor_ != nullptr|false"
 "review-polls-before-statistics-ready|components/alpha_hwr/alpha_hwr.cpp|    if (chain_products_complete_() && is_state_synchronized()) {\n      // Reuse one statistics read|    if (is_state_synchronized()) {\n      // Reuse one statistics read"
 "review-polls-before-cache-ready|components/alpha_hwr/alpha_hwr.cpp|    if (chain_products_complete_() && is_state_synchronized()) {\n      // Reuse one statistics read|    if (chain_products_complete_()) {\n      // Reuse one statistics read"
-"review-motor-field-object-window|components/alpha_hwr/telemetry_decoder.cpp|  // DC power (offset 29, float[4])\n  if (len >= 33) {|  // DC power (offset 29, float[4])\n  if (len >= 31) {"
+"review-motor-field-object-window|components/alpha_hwr/telemetry_decoder.cpp|  // DC power (offset 16, float[4])\n  if (len >= 20) {|  // DC power (offset 16, float[4])\n  if (len >= 18) {"
+"fault-retry-starves-other-sensor|components/alpha_hwr/telemetry_service.cpp|      reading_warnings_ = !reading_warnings_;|      (void) 0;"
+"fault-retry-skips-late-reply-window|components/alpha_hwr/telemetry_service.cpp|millis() - fault_guard_ms_ < core::Transport::STALE_REPLY_WINDOW_MS|false"
+"fault-poll-reenters-on-publish|components/alpha_hwr/telemetry_service.cpp|      sensor_publisher_->publish_alarms(faults.codes);|      fault_poll_ = FaultPoll::IDLE;\n      sensor_publisher_->publish_alarms(faults.codes);"
 )
 
 if [[ "${1:-}" == "--list" ]]; then

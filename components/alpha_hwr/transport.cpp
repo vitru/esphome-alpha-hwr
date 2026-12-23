@@ -1168,72 +1168,22 @@ bool Transport::try_dispatch_response(const uint8_t* data, size_t len) {
     // Extract OpSpec
     opspec = data[5];
     
-    // The telemetry-response filter, and why it only guards wildcard commands.
-    //
-    // Byte 5 is the APDU body length, not an operation code (`byte5 ==
-    // total_len - 8` holds for all 24,233 CRC-valid inbound frames -- which is a
-    // statement that the corpus is single-APDU throughout, not that telegrams
-    // always are; see issue #226). Strictly it is a two-bit acknowledge over a
-    // six-bit length --
-    // the short-ACK branch above decodes both (issue #208) -- but no frame in
-    // that corpus has either acknowledge bit set, so across it byte 5 is a
-    // plain length. That is a statement about the corpus and not about the
-    // pump: the corpus is the phone app's traffic, in which nothing was
-    // refused.
-    // Either way this test does not ask "is this a register read". It asks
-    // "is this response's body 48, 43, 20, 46, 45 or 9 bytes". Four of the six
-    // really are telemetry reply sizes -- pairing the captured reads of the same
-    // five registers TelemetryService polls gives motor 0x30, flow/pressure
-    // 0x2B, temperature 0x14, alarms and warnings 0x09 -- but the correspondence
-    // is loose in both directions: 0x2E and 0x2D never appear at byte 5 in any
-    // captured frame of any class, and 0x13, which that switch does handle, is
-    // not on this list. So the list neither covers telemetry nor is limited
-    // to it.
-    //
-    // That makes it a usable heuristic and nothing more. It cannot be deleted:
-    // telemetry reads are queued as Class 10 wildcard commands (expect 0/0), so
-    // without it a telemetry reply satisfies whatever wildcard command happens
-    // to be at the head of the queue. And no discriminator can be recovered from
-    // the captures, because the phone app read the very same telemetry registers
-    // the same way we do -- Class 10 requests answered by Class 10 replies at
-    // exactly these lengths. Response class equals request class in 24,223 of
-    // 24,224 paired exchanges, so data[4] separates nothing here.
-    //
-    // But it must not outrank an exact type match. It used to run ahead of all
-    // matching, so a reply carrying exactly the type the command asked for was
-    // still discarded when its length collided -- the command then timed out
-    // with its answer already in hand. Event-log entries (20 bytes) hit this and
-    // were worked around at the call site with allow_register_read=true; cycle
-    // timestamps reply at 47 bytes with 45 and 46 both on the list.
-    //
-    // So: when the command names a type, that type is the discriminator and
-    // length gets no vote. Only wildcard commands, which have nothing else to
-    // match on, still need the guard.
-    bool is_register_read = (opspec == 0x30 || opspec == 0x2B || opspec == 0x14 ||
+    // Telemetry can arrive during a wildcard read (e.g. DST). The same
+    // type can have several lengths across versions, and fault arrays vary
+    // with the number of active faults. Leave these for the packet callback.
+    // Keep the legacy size guard for other unsolicited replies. Neither
+    // guard can veto a command that explicitly requested this type/version.
+    const uint16_t type = protocol::apdu_object_type(packet_type_high, packet_type_low_ver);
+    bool is_register_read = protocol::is_telemetry_type(type) ||
+                            (opspec == 0x30 || opspec == 0x2B || opspec == 0x14 ||
                              opspec == 0x2E || opspec == 0x2D || opspec == 0x09);
-    //
-    // Two notes on the condition below. It deliberately omits the
-    // `!cmd.expect_short_ack` term that the wildcard MATCH further down
-    // carries, so a 0/0 command with expect_short_ack set would be guarded as a
-    // wildcard without matching as one. Every awaited Class 10 SET is exactly
-    // that caller -- 0/0 with expect_short_ack (issues #248 and #253) -- and the
-    // behaviour is what they want: a Class 10 telemetry frame arriving while one
-    // waits is guarded here and falls through to the packet callback rather than
-    // being taken for its acknowledgement. Adding the term would change that, so
-    // it stays recorded rather than "fixed". And with the event-log workaround
-    // gone, nothing passes allow_register_read=true any more -- the parameter
-    // and its Command field are vestigial, kept because removing them is a
-    // separate change.
     bool wildcard_command = (cmd.expect_type_low_ver == 0x0000 && cmd.expect_type_high == 0x0000);
 
-     if (is_register_read && wildcard_command && !cmd.allow_register_read) {
-       // Telemetry register-read response answering nothing we can match by
-       // type. Let it fall through to the packet callback, which decodes it.
-       ESP_LOGV(TAG, "Class 10 register-read (body=%u bytes), skipping for wildcard command response",
-                (unsigned) opspec);
-       return false;
-     }
-    
+    if (is_register_read && wildcard_command && !cmd.allow_register_read) {
+      ESP_LOGV(TAG, "Skipping type %u for wildcard command response", (unsigned) type);
+      return false;
+    }
+
     // This is a Class 10 DataObject response. Extract Object/Sub IDs
     // Frame structure depends on OpSpec!
     // OpSpec 0x0E (Passive Notif): [SubH][SubL][ObjH][ObjL][Payload...]

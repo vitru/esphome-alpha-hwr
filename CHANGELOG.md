@@ -48,11 +48,11 @@
 
 ### Fixed
 
-- Route telemetry by Class 10 object type/version rather than reply length.
-  Validate both acknowledgements, APDU boundaries and declared object sizes.
-  Serialize alarm/warning reads and decode their counted extended-error arrays;
-  after a failed fault read, defer further fault polling until reconnect to
-  prevent a late alarm reply being published as a warning.
+- Route telemetry by Class 10 object type and version. Validate both
+  acknowledgements and decode only the declared object body. Wildcard reads
+  leave telemetry for the sensor that owns it, including older pump layouts.
+  Poll only configured alarm and warning sensors, one at a time. Transient
+  failures now retry without reconnecting or clearing the last fault codes.
 
 - Motor-state fields no longer decode the trailing CRC as part of a truncated
   float. All fields use the same payload bounds.

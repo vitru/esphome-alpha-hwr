@@ -195,61 +195,50 @@ bool decode_faults_payload(const uint8_t* payload, size_t len, AlarmWarningTelem
 /**
  * Decode motor state from a validated type-256 object reply.
  * 
- * Class 10 object replies have this format:
- * - Bytes 0-12: Packet header
- * - Bytes 10-12: Object size (big-endian uint24)
- * - Bytes 13+: Array of IEEE 754 floats (big-endian)
- * 
  * Float array layout for motor state:
- * [0] = Voltage AC (V) at offset 13
- * [1] = Voltage DC (V) at offset 17
- * [2] = Current (A) at offset 21
- * [3] = Power (W) at offset 25
- * [4] = DC power (W) at offset 29
- * [5] = Speed (RPM) at offset 33
- * [6] = Converter temp (°C) at offset 37
- * 
- * @param data Full packet bytes (not just payload)
- * @param len End of the validated object body (excluding CRC and trailing bytes)
+ * [0] = Voltage AC (V) at offset 0
+ * [1] = Voltage DC (V) at offset 4
+ * [2] = Current (A) at offset 8
+ * [3] = Power (W) at offset 12
+ * [4] = DC power (W) at offset 16
+ * [5] = Speed (RPM) at offset 20
+ * [6] = Converter temp (°C) at offset 24
+ *
+ * @param body Object body following the three-byte size
+ * @param len Declared object size in bytes
  * @return Decoded motor state with validation flags
- * 
- * Reference: TelemetryDecoder.decode_register_read_response() with opspec=0x30
  */
-MotorStateTelemetry decode_motor_state_response(const uint8_t* data, size_t len);
+MotorStateTelemetry decode_motor_state_response(const uint8_t* body, size_t len);
 
 /**
  * Decode flow/pressure from a validated type-565 object reply.
  * 
  * Float array layout for flow/pressure:
  * [0-5] = Reserved/unknown
- * [6] = Flow rate (m³/h) at offset 37
- * [7] = Head pressure (m) at offset 41
- * [8] = Inlet pressure (bar) at offset 45 - often NaN
- * [9] = Outlet pressure (bar) at offset 49 - often NaN
+ * [6] = Flow rate (m³/h) at offset 24
+ * [7] = Head pressure (m) at offset 28
+ * [8] = Inlet pressure (bar) at offset 32 - often NaN
+ * [9] = Outlet pressure (bar) at offset 36 - often NaN
  * 
- * @param data Full packet bytes
- * @param len End of the validated object body (excluding CRC and trailing bytes)
+ * @param body Object body following the three-byte size
+ * @param len Declared object size in bytes
  * @return Decoded flow/pressure with validation flags
- * 
- * Reference: TelemetryDecoder.decode_register_read_response() with opspec=0x2B
  */
-FlowPressureTelemetry decode_flow_pressure_response(const uint8_t* data, size_t len);
+FlowPressureTelemetry decode_flow_pressure_response(const uint8_t* body, size_t len);
 
 /**
  * Decode temperature from a validated type-534 object reply.
  * 
  * Float array layout for temperature:
- * [0] = Media temperature (°C) at offset 13
- * [1] = PCB temperature (°C) at offset 17
- * [2] = Control box temperature (°C) at offset 21
+ * [0] = Media temperature (°C) at offset 0
+ * [1] = PCB temperature (°C) at offset 4
+ * [2] = Control box temperature (°C) at offset 8
  * 
- * @param data Full packet bytes
- * @param len End of the validated object body (excluding CRC and trailing bytes)
+ * @param body Object body following the three-byte size
+ * @param len Declared object size in bytes
  * @return Decoded temperature with validation flags
- * 
- * Reference: TelemetryDecoder.decode_register_read_response() with opspec=0x14
  */
-TemperatureTelemetry decode_temperature_response(const uint8_t* data, size_t len);
+TemperatureTelemetry decode_temperature_response(const uint8_t* body, size_t len);
 
 }  // namespace protocol
 }  // namespace alpha_hwr

@@ -52,10 +52,12 @@ void TelemetryService::stop() {
   
   ESP_LOGI(TAG, "Stopping telemetry service");
   running_ = false;
-  fault_generation_++;
-  fault_poll_pending_ = false;
-  fault_poll_failed_ = false;
-  energy_generation_++;
+#ifdef USE_TEXT_SENSOR
+  fault_poll_ = FaultPoll::IDLE;
+  alarms_unsupported_ = false;
+  warnings_unsupported_ = false;
+#endif
+  generation_++;
   energy_read_pending_ = false;
   energy_attempted_ = false;
   energy_read_state_ = EnergyReadState::UNKNOWN;
@@ -94,10 +96,9 @@ void TelemetryService::poll() {
   send_read_request(0x570045); // Motor state
   send_read_request(0x5D0122); // Flow/pressure
   send_read_request(0x5D012C); // Temperature
-  if (!fault_poll_pending_ && !fault_poll_failed_) {
-    fault_poll_pending_ = true;
-    send_fault_read_request(false);
-  }
+#ifdef USE_TEXT_SENSOR
+  poll_faults_();
+#endif
 }
 
 void TelemetryService::on_packet(const uint8_t* data, size_t len) {
@@ -108,32 +109,31 @@ void TelemetryService::on_packet(const uint8_t* data, size_t len) {
 
   // Profile 52_7 defines these layouts. Motor v3's 41-byte body is also
   // confirmed by HWR captures (00 01 00 03). Versions share the decoded prefix.
-  // Bound the decoder window to the declared body, excluding CRC/trailing data.
-  const size_t object_end = 13 + object.body_len;
+  const uint8_t* body = object.body;
+  const size_t size = object.body_len;
   switch (object.type) {
-    case 256:  // ProtectedMotorStateDetails
-      if ((object.version == 1 && object.body_len >= 37) ||
-          ((object.version == 2 || object.version == 3) && object.body_len >= 41)) {
-        handle_motor_state_response(data, object_end);
+    case protocol::TYPE_MOTOR_STATE:  // ProtectedMotorStateDetails
+      if (sensor_publisher_ && ((object.version == 1 && size >= 37) ||
+                                ((object.version == 2 || object.version == 3) && size >= 41))) {
+        sensor_publisher_->publish_motor_state(protocol::decode_motor_state_response(body, size));
       }
       break;
 
-    case 565:  // PumpedMediaRelatedProcessValuesExtended
-      if (object.version == 2 && object.body_len >= 36) {
-        handle_flow_pressure_response(data, object_end);
+    case protocol::TYPE_FLOW_PRESSURE:  // PumpedMediaRelatedProcessValuesExtended
+      if (sensor_publisher_ && object.version == 2 && size >= 36) {
+        sensor_publisher_->publish_flow_pressure(protocol::decode_flow_pressure_response(body, size));
       }
       break;
 
-    case 534:  // MediaTemperatureInfo; v2 appends steady_state to v1's floats
-      if ((object.version == 1 && object.body_len >= 12) ||
-          (object.version == 2 && object.body_len >= 13)) {
-        handle_temperature_response(data, object_end);
+    case protocol::TYPE_MEDIA_TEMPERATURE:  // MediaTemperatureInfo; v2 appends steady_state to v1's floats
+      if (sensor_publisher_ && ((object.version == 1 && size >= 12) || (object.version == 2 && size >= 13))) {
+        sensor_publisher_->publish_temperature(protocol::decode_temperature_response(body, size));
       }
       break;
 
-    case 303:  // OperationStatusRequest
-      if (object.version == 1 && object.body_len >= 7) {
-        handle_control_status(object.body, object.body_len);
+    case protocol::TYPE_OPERATION_STATUS:  // OperationStatusRequest
+      if (object.version == 1 && size >= 7) {
+        handle_control_status(body, size);
       }
       break;
 
@@ -143,40 +143,94 @@ void TelemetryService::on_packet(const uint8_t* data, size_t len) {
   }
 }
 
-void TelemetryService::send_fault_read_request(bool warnings) {
-  const uint32_t generation = fault_generation_;
-  // Active alarms and warnings both reply as FaultsByArrayExtended (570 v1).
-  // Only the serialized request identifies the instance; no reply echoes 88/0
-  // or 88/11. Transport validates the complete object before the callback.
-  transport_.send_class10_object_read(88, warnings ? 11 : 0, 570, 1,
-      [this, warnings, generation](bool success, const uint8_t* payload, size_t len) {
-        if (generation != fault_generation_) {
-          return;
-        }
-        protocol::AlarmWarningTelemetry faults;
-        if (!running_ || !success || !protocol::decode_faults_payload(payload, len, faults)) {
-          // A late alarm reply is indistinguishable from a warning reply. Do not
-          // send the next same-type request after a failed read; reconnect must
-          // establish a fresh session before fault polling resumes.
-          fault_poll_pending_ = false;
-          fault_poll_failed_ = true;
-          ESP_LOGW(TAG, "Fault read failed; waiting for reconnect before polling faults again");
-          return;
-        }
-        if (sensor_publisher_) {
-          if (warnings) {
-            sensor_publisher_->publish_warnings(faults.codes);
-          } else {
-            sensor_publisher_->publish_alarms(faults.codes);
-          }
-        }
-        if (warnings) {
-          fault_poll_pending_ = false;
-        } else {
-          send_fault_read_request(true);
+#ifdef USE_TEXT_SENSOR
+void TelemetryService::poll_faults_() {
+  if (!sensor_publisher_ || fault_poll_ == FaultPoll::PENDING || fault_poll_ == FaultPoll::RETRY_PENDING) {
+    return;
+  }
+
+  const bool alarms = sensor_publisher_->has_alarms_sensor() && !alarms_unsupported_;
+  const bool warnings = sensor_publisher_->has_warnings_sensor() && !warnings_unsupported_;
+  if (!alarms && !warnings) {
+    return;
+  }
+  if (fault_poll_ != FaultPoll::IDLE && millis() - fault_guard_ms_ < core::Transport::STALE_REPLY_WINDOW_MS) {
+    return;
+  }
+
+  // Retry the failed instance alone. If that also fails, give the other
+  // configured sensor a turn after the same late-reply window.
+  const bool retry = fault_poll_ == FaultPoll::RETRY;
+  const bool warnings_first = !alarms || (retry && reading_warnings_ && warnings);
+  send_fault_read_request(warnings_first, retry);
+}
+
+void TelemetryService::send_fault_read_request(bool warnings, bool retry) {
+  // Both 88/0 and 88/11 answer with FaultsByArrayExtended (570 v1).
+  // Keep the instance here so the callback captures only two words on ESP32.
+  reading_warnings_ = warnings;
+  fault_poll_ = retry ? FaultPoll::RETRY_PENDING : FaultPoll::PENDING;
+  const uint32_t generation = generation_;
+  transport_.send_class10_object_read(88, warnings ? 11 : 0, protocol::TYPE_FAULTS, 1,
+      [this, generation](bool success, const uint8_t* payload, size_t len) {
+        if (generation == generation_ && running_) {
+          handle_fault_response(success, payload, len);
         }
       });
 }
+
+void TelemetryService::handle_fault_response(bool success, const uint8_t* payload, size_t len) {
+  // A short refusal may belong to an unawaited read. Only Unknown Data
+  // Item naming Object 88 identifies the fault request.
+  protocol::ShortClass10Reply reply;
+  if (!success && protocol::parse_short_class10_reply(payload, len, reply) &&
+      reply.ack == protocol::ApduAck::UNKNOWN_DATA_ITEM && payload[6] == 88) {
+    bool& unsupported = reading_warnings_ ? warnings_unsupported_ : alarms_unsupported_;
+    unsupported = true;
+    fault_poll_ = FaultPoll::IDLE;
+    ESP_LOGW(TAG, "Fault read 88/%u unsupported until reconnect", reading_warnings_ ? 11U : 0U);
+    return;
+  }
+
+  const bool retry = fault_poll_ == FaultPoll::RETRY_PENDING;
+  protocol::AlarmWarningTelemetry faults;
+  if (!success || !protocol::decode_faults_payload(payload, len, faults)) {
+    if (retry) {
+      reading_warnings_ = !reading_warnings_;
+    }
+    fault_guard_ms_ = millis();
+    fault_poll_ = FaultPoll::RETRY;
+    ESP_LOGD(TAG, "Fault read failed or invalid, keeping previous codes");
+    return;
+  }
+
+  // Publishing can synchronously trigger another poll or stop the session.
+  // Keep this request pending until the sensor callbacks have returned.
+  const uint32_t generation = generation_;
+  if (sensor_publisher_) {
+    if (reading_warnings_) {
+      sensor_publisher_->publish_warnings(faults.codes);
+    } else {
+      sensor_publisher_->publish_alarms(faults.codes);
+    }
+  }
+  if (generation != generation_) {
+    return;
+  }
+
+  if (retry) {
+    // A delayed reply could have answered the retry. Allow a second
+    // reply to drain before requesting the other instance.
+    fault_guard_ms_ = millis();
+    fault_poll_ = FaultPoll::DRAINING;
+  } else if (!reading_warnings_ && !warnings_unsupported_ && sensor_publisher_ &&
+             sensor_publisher_->has_warnings_sensor()) {
+    send_fault_read_request(true, false);
+  } else {
+    fault_poll_ = FaultPoll::IDLE;
+  }
+}
+#endif
 
 void TelemetryService::set_energy_read_state_(EnergyReadState state, const char* reason) {
   if (energy_read_state_ == state) {
@@ -206,12 +260,12 @@ void TelemetryService::poll_energy_() {
   energy_attempted_ = true;
   last_energy_attempt_ms_ = now;
   energy_read_pending_ = true;
-  const uint32_t generation = energy_generation_;
+  const uint32_t generation = generation_;
   // OverallEnergyConsumption (type 232 v1); successful payloads are validated
   // by Transport before reaching the decoder. No passive energy publication.
   transport_.send_class10_object_read(87, 1, 232, 1,
       [this, generation](bool success, const uint8_t* payload, size_t len) {
-        if (generation != energy_generation_ || !running_) {
+        if (generation != generation_ || !running_) {
           return;
         }
         energy_read_pending_ = false;
@@ -238,39 +292,6 @@ void TelemetryService::poll_energy_() {
           set_energy_read_state_(EnergyReadState::FAILED);
         }
       });
-}
-
-void TelemetryService::handle_motor_state_response(const uint8_t* data, size_t len) {
-  
-  // Decode motor state using telemetry decoder
-  protocol::MotorStateTelemetry motor = protocol::decode_motor_state_response(data, len);
-  
-  // Publish to sensors
-  if (sensor_publisher_) {
-    sensor_publisher_->publish_motor_state(motor);
-  }
-}
-
-void TelemetryService::handle_flow_pressure_response(const uint8_t* data, size_t len) {
-  
-  // Decode flow/pressure using telemetry decoder
-  protocol::FlowPressureTelemetry flow = protocol::decode_flow_pressure_response(data, len);
-  
-  // Publish to sensors
-  if (sensor_publisher_) {
-    sensor_publisher_->publish_flow_pressure(flow);
-  }
-}
-
-void TelemetryService::handle_temperature_response(const uint8_t* data, size_t len) {
-  
-  // Decode temperature using telemetry decoder
-  protocol::TemperatureTelemetry temp = protocol::decode_temperature_response(data, len);
-  
-  // Publish to sensors
-  if (sensor_publisher_) {
-    sensor_publisher_->publish_temperature(temp);
-  }
 }
 
 void TelemetryService::handle_control_status(const uint8_t* body, size_t len) {

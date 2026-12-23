@@ -96,6 +96,10 @@ static std::vector<uint8_t> object_frame(uint16_t type, uint8_t version, const s
   return with_crc(frame);
 }
 
+static std::vector<uint8_t> object_frame(uint16_t type, uint8_t version, size_t body_size = 8) {
+  return object_frame(type, version, std::vector<uint8_t>(body_size));
+}
+
 static std::vector<uint8_t> motor_frame(uint8_t version, size_t size) {
   std::vector<uint8_t> body(size, 0);
   protocol::encode_float_be(12.5f, body.data() + 12);
@@ -189,6 +193,26 @@ void test_object_types_and_versions() {
               "Unknown control-status version cannot update state");
 }
 
+void test_unrelated_objects_with_telemetry_lengths() {
+  Rig r;
+  // Captured event-log entries share the 20-byte temperature APDU length.
+  // Several settings objects have the same length as an empty fault array.
+  r.receive(object_frame(244, 2, 13));
+  TEST_ASSERT(!r.media.has_state() && !r.pcb.has_state() && !r.box.has_state(),
+              "An event log entry cannot publish temperature");
+  r.telemetry.start();
+  r.telemetry.poll();
+  r.drain();
+  for (uint16_t type : {589, 919, 984}) {
+    r.receive(object_frame(type, 1, 2));
+  }
+  TEST_ASSERT(!r.alarms.has_state() && !r.warnings.has_state(),
+              "Settings replies cannot clear a fault sensor");
+  r.receive(fault_frame({51}));
+  TEST_ASSERT(r.alarms.has_state() && !r.warnings.has_state(),
+              "The alarm request still owns its reply after unrelated settings");
+}
+
 void test_validation_before_decoding() {
   Rig r;
   const auto good = motor_frame(3, 41);
@@ -257,12 +281,199 @@ void test_fault_failures_do_not_cross_route() {
     TEST_ASSERT(r.sent.size() == 4, "Warning request is not sent after ambiguous alarm failure");
     r.receive(fault_frame({51}));
     r.telemetry.poll(); r.drain();
-    TEST_ASSERT(!r.warnings.has_state() && r.sent.size() == 7,
-                "Late fault reply is ignored; live telemetry continues without another ambiguous fault read");
+    TEST_ASSERT(!r.alarms.has_state() && !r.warnings.has_state() && r.sent.size() == 8 &&
+                    r.sent.back()[6] == 88 && r.sent.back()[8] == 0,
+                "Late fault reply is ignored and the next poll retries alarms first");
     r.telemetry.stop(); r.transport.reset(); r.telemetry.start(); r.telemetry.poll(); r.drain();
     r.receive(fault_frame({})); r.drain(); r.receive(fault_frame({77}));
     TEST_ASSERT(r.warnings.has_state(), "Fresh session resumes fault reads");
   }
+}
+
+void test_optional_fault_reads() {
+  for (int mask = 0; mask < 3; mask++) {
+    Rig r;
+    if (!(mask & 1)) r.publisher.set_alarms_text_sensor(nullptr);
+    if (!(mask & 2)) r.publisher.set_warnings_text_sensor(nullptr);
+    r.telemetry.start();
+    r.telemetry.poll();
+    r.drain();
+    if (mask == 0) {
+      TEST_ASSERT(r.sent.size() == 3, "No fault requests without fault sensors");
+      continue;
+    }
+    TEST_ASSERT(r.sent.size() == 4 && r.sent.back()[6] == 88 && r.sent.back()[8] == (mask == 1 ? 0 : 11),
+                "Only the configured fault instance is requested");
+    r.receive(fault_frame({0, 51, 77}));
+    r.drain();
+    const auto &sensor = mask == 1 ? r.alarms : r.warnings;
+    TEST_ASSERT(r.sent.size() == 4 && sensor.state.find("(51)") != std::string::npos &&
+                    sensor.state.find("(77)") != std::string::npos && sensor.state.find("(99)") == std::string::npos,
+                "Only primary fault codes are published, without requesting the other instance");
+  }
+}
+
+void test_fault_recovery() {
+  for (bool warnings : {false, true}) {
+    Rig r;
+    r.telemetry.start();
+    r.telemetry.poll();
+    r.drain();
+    if (warnings) {
+      r.receive(fault_frame({51}));
+      r.drain();
+    }
+    // A short busy reply carries no object ID. A late real reply must not
+    // complete a request for the other instance, even on a very fast poll.
+    r.receive(with_crc({0x24, 5, 0xF8, 0xE7, 10, 1, 2, 0, 0}));
+    const size_t before = r.sent.size();
+    r.telemetry.poll();
+    r.drain(5);
+    r.receive(fault_frame({77}));
+    TEST_ASSERT(r.sent.size() == before + 3 && !r.warnings.has_state() && r.alarms.has_state() == warnings,
+                "No fault read or late publication inside the stale-reply window");
+    r.drain();
+    r.telemetry.poll();
+    r.drain();
+    TEST_ASSERT(r.sent.size() == before + 7 && r.sent.back()[8] == (warnings ? 11 : 0),
+                "Retry the same fault instance after a transient failure");
+    r.receive(fault_frame({51}));
+    r.telemetry.poll();
+    r.drain(5);
+    r.receive(fault_frame({77}));
+    r.drain();
+    TEST_ASSERT(r.sent.size() == before + 10 && r.alarms.state.find("(51)") != std::string::npos &&
+                    r.warnings.has_state() == warnings && r.warnings.state.find("(77)") == std::string::npos,
+                "A second reply to the isolated retry cannot cross to the sibling");
+    r.telemetry.poll();
+    r.drain();
+    r.receive(fault_frame({}));
+    r.drain();
+    r.receive(fault_frame({77}));
+    TEST_ASSERT(r.alarms.state == "None" && r.warnings.state.find("(77)") != std::string::npos,
+                "Both fault sensors recover without reconnecting");
+  }
+}
+
+void test_warning_timeout_and_malformed_array() {
+  Rig r;
+  r.telemetry.start();
+  r.telemetry.poll();
+  r.drain();
+  r.receive(fault_frame({51}));
+  r.drain(65);  // The warning request times out.
+  r.receive(fault_frame({77}));
+  r.telemetry.poll();
+  r.drain();
+  TEST_ASSERT(r.sent.back()[6] == 88 && r.sent.back()[8] == 11 && !r.warnings.has_state(),
+              "A warning timeout retries warnings first and ignores an unowned late reply");
+  r.receive(fault_frame({77}));
+  r.drain();
+  r.telemetry.poll();
+  r.drain();
+  auto bad = fault_frame({51});
+  bad[14] = 2;  // Two records declared, only one present.
+  r.receive(with_crc(bad));
+  TEST_ASSERT(r.alarms.state.find("(51)") != std::string::npos && r.warnings.state.find("(77)") != std::string::npos,
+              "Malformed alarm array preserves both previous values");
+  r.drain();
+  r.telemetry.poll();
+  r.drain();
+  r.receive(fault_frame({}));
+  TEST_ASSERT(r.alarms.state == "None" && r.warnings.state.find("(77)") != std::string::npos,
+              "Only the malformed alarm array is retried");
+  r.drain();
+  r.telemetry.poll();
+  r.drain();
+  r.receive(fault_frame({}));
+  r.drain();
+  r.receive(fault_frame({}));
+  TEST_ASSERT(r.alarms.state == "None" && r.warnings.state == "None",
+              "Both instances resume after the isolated retry");
+}
+
+void test_repeated_fault_failures_do_not_starve_the_other_sensor() {
+  for (bool warnings : {false, true}) {
+    Rig r;
+    r.telemetry.start();
+    r.telemetry.poll();
+    r.drain();
+    if (warnings) {
+      r.receive(fault_frame({}));
+      r.drain();
+    }
+    for (int attempt = 0; attempt < 2; attempt++) {
+      TEST_ASSERT(r.sent.back()[6] == 88 && r.sent.back()[8] == (warnings ? 11 : 0),
+                  "The first failure gets an isolated retry of the same instance");
+      r.drain(60);  // Timeout, including the late-reply window.
+      r.telemetry.poll();
+      r.drain();
+    }
+    TEST_ASSERT(r.sent.back()[6] == 88 && r.sent.back()[8] == (warnings ? 0 : 11),
+                "Repeated timeouts give the other fault sensor a turn");
+    r.receive(fault_frame({51}));
+    const auto &other = warnings ? r.alarms : r.warnings;
+    TEST_ASSERT(other.state.find("(51)") != std::string::npos, "The other fault sensor still updates");
+  }
+}
+
+void test_fault_publish_cannot_start_an_overlapping_read() {
+  Rig r;
+  r.alarms.add_on_state_callback([&](const std::string &) { r.telemetry.poll(); });
+  r.telemetry.start();
+  r.telemetry.poll();
+  r.drain();
+  r.receive(fault_frame({51}));
+  r.drain();
+  TEST_ASSERT(r.sent.back()[6] == 88 && r.sent.back()[8] == 11,
+              "Polling from an alarm callback cannot queue another alarm ahead of warnings");
+  r.receive(fault_frame({77}));
+  TEST_ASSERT(r.warnings.state.find("(77)") != std::string::npos, "Warning stays with its request");
+}
+
+void test_unsupported_fault_instance() {
+  Rig r;
+  r.telemetry.start();
+  r.telemetry.poll();
+  r.drain();
+  r.receive(with_crc({0x24, 5, 0xF8, 0xE7, 10, 0x81, 93, 0, 0}));
+  r.drain();
+  r.telemetry.poll();
+  r.drain();
+  TEST_ASSERT(r.sent.back()[6] == 88 && r.sent.back()[8] == 0,
+              "An unrelated Unknown Data Item cannot disable alarms");
+  r.receive(with_crc({0x24, 5, 0xF8, 0xE7, 10, 0x81, 88, 0, 0}));
+  r.telemetry.poll();
+  r.drain();
+  TEST_ASSERT(r.sent.back()[6] == 88 && r.sent.back()[8] == 11,
+              "An unsupported alarm object leaves warnings available");
+  r.receive(fault_frame({77}));
+  r.telemetry.stop();
+  r.transport.reset();
+  r.telemetry.start();
+  r.telemetry.poll();
+  r.drain();
+  TEST_ASSERT(r.warnings.has_state() && r.sent.back()[6] == 88 && r.sent.back()[8] == 0,
+              "Reconnect probes unsupported fault instances again");
+}
+
+void test_wildcard_leaves_telemetry_for_the_service() {
+  Rig r;
+  const uint8_t request[] = {10, 3, 94, 0, 102};
+  int calls = 0;
+  r.transport.send_apdu_command(request, sizeof(request), 0, 0,
+      [&](bool ok, const uint8_t *, size_t) { if (ok) calls++; });
+  r.drain();
+  r.receive(motor_frame(1, 37));
+  r.receive(object_frame(534, 1, 12));
+  r.receive(object_frame(303, 1, 7));
+  r.receive(object_frame(565, 2, 40));
+  r.receive(fault_frame({51}));
+  r.receive(motor_frame(4, 45));
+  TEST_ASSERT(calls == 0 && r.power.publish_count == 1 && r.media.has_state() && r.flow.has_state(),
+              "Telemetry types bypass a wildcard across body lengths, including unknown versions");
+  r.receive(object_frame(323, 1, 10));
+  TEST_ASSERT(calls == 1, "The wildcard remains available for the DST reply");
 }
 
 // Captured HWR 15-55 Object 87/1 reply: OverallEnergyConsumption, type 232 v1.
@@ -278,16 +489,6 @@ static esphome::alpha_hwr::protocol::EnergyTelemetry energy_sample(float kwh) {
   energy.has_energy = true;
   energy.energy_kwh = kwh;
   return energy;
-}
-
-static std::vector<uint8_t> object_frame(uint16_t type, uint8_t version, size_t body_size = 8) {
-  std::vector<uint8_t> f = {
-      0x24, 0, 0xF8, 0xE7, 0x0A, static_cast<uint8_t>(7 + body_size),
-      0, static_cast<uint8_t>(type >> 8), static_cast<uint8_t>(type), version,
-      0, 0, static_cast<uint8_t>(body_size)};
-  f.insert(f.end(), body_size + 2, 0);
-  f[1] = static_cast<uint8_t>(f.size() - 4);
-  return with_crc(f);
 }
 
 static size_t energy_requests(const Rig &r) {
@@ -778,9 +979,17 @@ int main() {
   test_energy_and_fault_reads_share_the_transport();
   test_poll_and_fault_identity();
   test_object_types_and_versions();
+  test_unrelated_objects_with_telemetry_lengths();
   test_validation_before_decoding();
   test_captured_motor_and_fragmentation();
   test_fault_failures_do_not_cross_route();
+  test_optional_fault_reads();
+  test_fault_recovery();
+  test_warning_timeout_and_malformed_array();
+  test_repeated_fault_failures_do_not_starve_the_other_sensor();
+  test_fault_publish_cannot_start_an_overlapping_read();
+  test_unsupported_fault_instance();
+  test_wildcard_leaves_telemetry_for_the_service();
   test_energy_counter();
   test_energy_cadence_and_generation();
   test_energy_short_refusals();

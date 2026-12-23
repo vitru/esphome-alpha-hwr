@@ -54,15 +54,15 @@ static void put_float(uint8_t *buf, size_t offset, float value) {
 
 // ── Motor state: V / DC-V / A / W / RPM, all raw physical floats ──────────────
 static void test_motor_state_units() {
-  uint8_t f[41];
+  uint8_t f[28];
   std::memset(f, 0, sizeof(f));
-  put_float(f, 13, 230.0f);   // AC voltage (V)
-  put_float(f, 17, 311.0f);   // DC voltage (V)
-  put_float(f, 21, 0.18f);    // current (A)
-  put_float(f, 25, 12.5f);    // power (W)
-  put_float(f, 33, 1650.0f);  // speed (RPM)
+  put_float(f, 0, 230.0f);   // AC voltage (V)
+  put_float(f, 4, 311.0f);   // DC voltage (V)
+  put_float(f, 8, 0.18f);    // current (A)
+  put_float(f, 12, 12.5f);    // power (W)
+  put_float(f, 20, 1650.0f);  // speed (RPM)
 
-  MotorStateTelemetry m = decode_motor_state_response(f, sizeof(f) - 2);
+  MotorStateTelemetry m = decode_motor_state_response(f, sizeof(f));
   TEST_ASSERT(m.has_power && m.has_speed, "motor state decoded");
   TEST_ASSERT_FLOAT_EQ(m.voltage_ac_v, 230.0f, 0.01f, "AC voltage is raw V (no scaling)");
   TEST_ASSERT_FLOAT_EQ(m.voltage_dc_v, 311.0f, 0.01f, "DC voltage is raw V (no scaling)");
@@ -75,10 +75,10 @@ static void test_motor_state_units() {
 
 // ── Flow / head: the #88 axis. Telemetry flow is m³/h, head is meters. ────────
 static void test_flow_head_units() {
-  uint8_t f[45];
+  uint8_t f[32];
   std::memset(f, 0, sizeof(f));
-  put_float(f, 37, 2.5f);   // flow (m³/h)
-  put_float(f, 41, 3.2f);   // head (m)
+  put_float(f, 24, 2.5f);   // flow (m³/h)
+  put_float(f, 28, 3.2f);   // head (m)
 
   FlowPressureTelemetry fp = decode_flow_pressure_response(f, sizeof(f));
   TEST_ASSERT(fp.has_flow && fp.has_head, "flow/head decoded");
@@ -98,11 +98,11 @@ static void test_flow_head_units() {
 
 // ── Inlet pressure: raw bar float ────────────────────────────────────────────
 static void test_inlet_pressure_units() {
-  uint8_t f[49];
+  uint8_t f[36];
   std::memset(f, 0, sizeof(f));
-  put_float(f, 37, 1.0f);
-  put_float(f, 41, 2.0f);
-  put_float(f, 45, 1.6f);  // inlet pressure (bar)
+  put_float(f, 24, 1.0f);
+  put_float(f, 28, 2.0f);
+  put_float(f, 32, 1.6f);  // inlet pressure (bar)
 
   FlowPressureTelemetry fp = decode_flow_pressure_response(f, sizeof(f));
   TEST_ASSERT(fp.has_inlet_pressure, "inlet pressure decoded");
@@ -111,11 +111,11 @@ static void test_inlet_pressure_units() {
 
 // ── Temperatures: raw °C floats, no deci-K / centi-degree offset ─────────────
 static void test_temperature_units() {
-  uint8_t f[25];
+  uint8_t f[12];
   std::memset(f, 0, sizeof(f));
-  put_float(f, 13, 37.0f);  // media (°C)
-  put_float(f, 17, 40.5f);  // PCB (°C)
-  put_float(f, 21, 42.0f);  // control box (°C)
+  put_float(f, 0, 37.0f);  // media (°C)
+  put_float(f, 4, 40.5f);  // PCB (°C)
+  put_float(f, 8, 42.0f);  // control box (°C)
 
   TemperatureTelemetry t = decode_temperature_response(f, sizeof(f));
   TEST_ASSERT(t.has_media_temp, "media temperature decoded");
@@ -132,22 +132,22 @@ static void test_dc_power_from_captured_frame() {
                            0x3e, 0x41, 0x1f, 0xda, 0xc0, 0x41, 0x21, 0x36, 0xa0, 0x45, 0x52, 0x51,
                            0xcc, 0x7f, 0xff, 0xff, 0xff, 0x7f, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00,
                            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8a, 0xb0};
-  auto motor_state = decode_motor_state_response(motor, sizeof(motor) - 2);
+  auto motor_state = decode_motor_state_response(motor + 13, sizeof(motor) - 15);
   TEST_ASSERT(motor_state.has_dc_power, "Captured motor reply includes DC power");
   TEST_ASSERT_FLOAT_EQ(motor_state.dc_power_w, 10.075836f, 0.0001f, "DC power remains raw watts");
 
-  uint8_t synthetic[56] = {};
-  put_float(synthetic, 29, 18.5f);
-  motor_state = decode_motor_state_response(synthetic, sizeof(synthetic) - 2);
+  uint8_t synthetic[41] = {};
+  put_float(synthetic, 16, 18.5f);
+  motor_state = decode_motor_state_response(synthetic, sizeof(synthetic));
   TEST_ASSERT(motor_state.has_dc_power && motor_state.dc_power_w == 18.5f,
               "DC power is decoded independently of motor power");
-  TEST_ASSERT(!decode_motor_state_response(synthetic, 32).has_dc_power,
+  TEST_ASSERT(!decode_motor_state_response(synthetic, 19).has_dc_power,
               "DC power cannot extend beyond the validated object window");
-  TEST_ASSERT(decode_motor_state_response(synthetic, 33).has_dc_power,
+  TEST_ASSERT(decode_motor_state_response(synthetic, 20).has_dc_power,
               "Complete DC power is accepted before later motor fields");
   for (float invalid : {INFINITY, NAN, -1.0f, 1001.0f}) {
-    put_float(synthetic, 29, invalid);
-    motor_state = decode_motor_state_response(synthetic, sizeof(synthetic) - 2);
+    put_float(synthetic, 16, invalid);
+    motor_state = decode_motor_state_response(synthetic, sizeof(synthetic));
     TEST_ASSERT(!motor_state.has_dc_power && motor_state.has_power,
                 "Invalid DC power does not invalidate motor power");
   }
@@ -159,21 +159,21 @@ static void test_motor_fields_respect_the_object_window() {
     bool MotorStateTelemetry::*present;
   };
   const Field fields[] = {
-      {13, &MotorStateTelemetry::has_voltage_ac},    {17, &MotorStateTelemetry::has_voltage_dc},
-      {21, &MotorStateTelemetry::has_current},       {25, &MotorStateTelemetry::has_power},
-      {29, &MotorStateTelemetry::has_dc_power},      {33, &MotorStateTelemetry::has_speed},
-      {37, &MotorStateTelemetry::has_converter_temp}};
-  const uint8_t frame[43] = {};
+      {0, &MotorStateTelemetry::has_voltage_ac},    {4, &MotorStateTelemetry::has_voltage_dc},
+      {8, &MotorStateTelemetry::has_current},       {12, &MotorStateTelemetry::has_power},
+      {16, &MotorStateTelemetry::has_dc_power},      {20, &MotorStateTelemetry::has_speed},
+      {24, &MotorStateTelemetry::has_converter_temp}};
+  const uint8_t body[28] = {};
   for (const auto &field : fields) {
     for (size_t missing = 1; missing <= 2; missing++) {
-      auto motor = decode_motor_state_response(frame, field.offset + 4 - missing);
+      auto motor = decode_motor_state_response(body, field.offset + 4 - missing);
       TEST_ASSERT(!(motor.*field.present), "A motor field cannot consume bytes outside the declared object");
     }
-    auto motor = decode_motor_state_response(frame, field.offset + 4);
+    auto motor = decode_motor_state_response(body, field.offset + 4);
     TEST_ASSERT(motor.*field.present, "A complete motor field within the object window is accepted");
   }
-  TEST_ASSERT(!decode_motor_state_response(frame, 0).has_voltage_ac &&
-                  !decode_motor_state_response(frame, 1).has_voltage_ac,
+  TEST_ASSERT(!decode_motor_state_response(body, 0).has_voltage_ac &&
+                  !decode_motor_state_response(body, 1).has_voltage_ac,
               "Runt object windows contain no motor fields");
 }
 
