@@ -72,12 +72,10 @@ void TelemetryService::send_read_request(uint32_t register_addr) {
   uint8_t packet_raw[11];  // Class 10 read packets are always 11 bytes
   protocol::build_class10_read(register_addr, packet_raw);
   
-  std::vector<uint8_t> packet(packet_raw, packet_raw + 11);
-  
   ESP_LOGV(TAG, "Queueing READ request for register 0x%06" PRIX32, register_addr);
   
   // Telemetry replies are routed by object type in on_packet().
-  this->transport_.send_command(packet);
+  this->transport_.send_command(std::vector<uint8_t>(packet_raw, packet_raw + sizeof(packet_raw)));
 }
 
 void TelemetryService::poll() {
@@ -132,8 +130,12 @@ void TelemetryService::on_packet(const uint8_t* data, size_t len) {
       break;
 
     case protocol::TYPE_OPERATION_STATUS:  // OperationStatusRequest
-      if (object.version == 1 && size >= 7) {
-        handle_control_status(body, size);
+      if (control_service_ && object.version == 1 && size >= 7) {
+        const uint8_t control_source = body[0];
+        const uint8_t operation_mode = body[1];
+        const uint8_t control_mode = body[2];
+        const float setpoint = protocol::decode_float_be(body, 3);
+        control_service_->update_mode_from_notification(control_mode, operation_mode, setpoint, control_source);
       }
       break;
 
@@ -292,19 +294,6 @@ void TelemetryService::poll_energy_() {
           set_energy_read_state_(EnergyReadState::FAILED);
         }
       });
-}
-
-void TelemetryService::handle_control_status(const uint8_t* body, size_t len) {
-  if (len < 7 || !control_service_) {
-    return;
-  }
-
-  // OperationStatusRequest v1: source, operation mode, control mode, setpoint.
-  const uint8_t control_source = body[0];
-  const uint8_t operation_mode = body[1];
-  const uint8_t control_mode = body[2];
-  const float setpoint = protocol::decode_float_be(body, 3);
-  control_service_->update_mode_from_notification(control_mode, operation_mode, setpoint, control_source);
 }
 
 }  // namespace services

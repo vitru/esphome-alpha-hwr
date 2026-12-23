@@ -40,6 +40,10 @@
 
 ### Changed
 
+- Transport now moves newly built packets and callbacks into the command
+  queue, reducing heap allocations during polling and writes. Callers that
+  reuse a packet still get an independent queued copy.
+
 - **Start Count and Operating Hours now use `total_increasing`**, matching
   Power-on Hours and cumulative energy. Existing Home Assistant installations
   will collect sum statistics instead of mean/min/max for these two entities;

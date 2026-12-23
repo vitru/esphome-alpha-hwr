@@ -38,13 +38,9 @@ struct Rig {
   services::ControlService control{transport, session};
   services::TelemetryService telemetry{transport};
   esphome::sensor::Sensor power, power_dc, rpm, flow, head, media, pcb, box;
-  esphome::text_sensor::TextSensor alarms, warnings;
   std::vector<std::vector<uint8_t>> sent;
 
-  bool answer_faults;
-  size_t answered_fault_frames{0};
-
-  explicit Rig(bool answer_faults = false) : answer_faults(answer_faults) {
+  Rig() {
     mock_millis = 0;
     publisher.set_power_sensor(&power);
     publisher.set_power_dc_sensor(&power_dc);
@@ -54,8 +50,6 @@ struct Rig {
     publisher.set_temp_media_sensor(&media);
     publisher.set_temp_pcb_sensor(&pcb);
     publisher.set_temp_control_box_sensor(&box);
-    publisher.set_alarms_text_sensor(&alarms);
-    publisher.set_warnings_text_sensor(&warnings);
     telemetry.set_sensor_publisher(&publisher);
     telemetry.set_control_service(&control);
     transport.set_packet_callback([this](const uint8_t* data, size_t len) {
@@ -70,18 +64,19 @@ struct Rig {
     for (int i = 0; i < rounds; i++) {
       mock_millis += 60;
       transport.loop();
-      if (answer_faults && sent.size() > answered_fault_frames) {
-        answered_fault_frames = sent.size();
-        const auto &request = sent.back();
-        if (request.size() == 11 && request[4] == 10 && request[6] == 88) {
-          receive(with_crc({0x24, 13, 0xF8, 0xE7, 10, 9, 0, 2, 0x3A, 1,
-                            0, 0, 2, 0, 0, 0, 0}));
-        }
-      }
     }
   }
   void receive(const std::vector<uint8_t>& frame) {
     transport.on_notification(frame.data(), frame.size());
+  }
+};
+
+struct FaultRig : Rig {
+  esphome::text_sensor::TextSensor alarms, warnings;
+
+  FaultRig() {
+    publisher.set_alarms_text_sensor(&alarms);
+    publisher.set_warnings_text_sensor(&warnings);
   }
 };
 }
@@ -117,7 +112,7 @@ static std::vector<uint8_t> fault_frame(const std::vector<uint16_t>& codes) {
 }
 
 void test_poll_and_fault_identity() {
-  Rig r;
+  FaultRig r;
   r.telemetry.poll(); r.drain();
   TEST_ASSERT(r.sent.empty(), "No polling before start");
   r.telemetry.start(); r.telemetry.poll(); r.drain();
@@ -194,7 +189,7 @@ void test_object_types_and_versions() {
 }
 
 void test_unrelated_objects_with_telemetry_lengths() {
-  Rig r;
+  FaultRig r;
   // Captured event-log entries share the 20-byte temperature APDU length.
   // Several settings objects have the same length as an empty fault array.
   r.receive(object_frame(244, 2, 13));
@@ -263,7 +258,7 @@ void test_captured_motor_and_fragmentation() {
 
 void test_fault_failures_do_not_cross_route() {
   for (int kind = 0; kind < 10; kind++) {
-    Rig r;
+    FaultRig r;
     r.telemetry.start(); r.telemetry.poll(); r.drain();
     auto bad = fault_frame({51});
     if (kind == 0) bad[5] |= 0x80;
@@ -292,7 +287,7 @@ void test_fault_failures_do_not_cross_route() {
 
 void test_optional_fault_reads() {
   for (int mask = 0; mask < 3; mask++) {
-    Rig r;
+    FaultRig r;
     if (!(mask & 1)) r.publisher.set_alarms_text_sensor(nullptr);
     if (!(mask & 2)) r.publisher.set_warnings_text_sensor(nullptr);
     r.telemetry.start();
@@ -315,7 +310,7 @@ void test_optional_fault_reads() {
 
 void test_fault_recovery() {
   for (bool warnings : {false, true}) {
-    Rig r;
+    FaultRig r;
     r.telemetry.start();
     r.telemetry.poll();
     r.drain();
@@ -356,7 +351,7 @@ void test_fault_recovery() {
 }
 
 void test_warning_timeout_and_malformed_array() {
-  Rig r;
+  FaultRig r;
   r.telemetry.start();
   r.telemetry.poll();
   r.drain();
@@ -394,7 +389,7 @@ void test_warning_timeout_and_malformed_array() {
 
 void test_repeated_fault_failures_do_not_starve_the_other_sensor() {
   for (bool warnings : {false, true}) {
-    Rig r;
+    FaultRig r;
     r.telemetry.start();
     r.telemetry.poll();
     r.drain();
@@ -418,7 +413,7 @@ void test_repeated_fault_failures_do_not_starve_the_other_sensor() {
 }
 
 void test_fault_publish_cannot_start_an_overlapping_read() {
-  Rig r;
+  FaultRig r;
   r.alarms.add_on_state_callback([&](const std::string &) { r.telemetry.poll(); });
   r.telemetry.start();
   r.telemetry.poll();
@@ -432,7 +427,7 @@ void test_fault_publish_cannot_start_an_overlapping_read() {
 }
 
 void test_unsupported_fault_instance() {
-  Rig r;
+  FaultRig r;
   r.telemetry.start();
   r.telemetry.poll();
   r.drain();
@@ -499,7 +494,7 @@ static size_t energy_requests(const Rig &r) {
 
 void test_energy_counter() {
   mock_millis = 0;
-  Rig r(true);
+  Rig r;
   esphome::sensor::Sensor energy, power;
   r.publisher.set_energy_sensor(&energy);
   r.publisher.set_power_sensor(&power);
@@ -531,7 +526,7 @@ void test_energy_counter() {
   r.drain(20);
   TEST_ASSERT(energy.publish_count == 1 && std::fabs(energy.state - 49.119374f) < 0.00001f,
               "Captured binary64 counter is published in kWh through the awaited callback");
-  TEST_ASSERT(r.sent.size() == 6, "Legacy telemetry resumes after energy completes");
+  TEST_ASSERT(r.sent.size() == 4, "Motor, flow and temperature reads resume after energy completes");
   TEST_ASSERT(power.state == 17 && power.publish_count == 1,
               "Motor power remains the only published power source");
   r.telemetry.on_packet(frame.data(), frame.size());
@@ -550,7 +545,7 @@ void test_energy_counter() {
 
 void test_energy_cadence_and_generation() {
   mock_millis = 0;
-  Rig r(true);
+  Rig r;
   esphome::sensor::Sensor energy;
   r.publisher.set_energy_sensor(&energy);
   r.telemetry.start();
@@ -594,7 +589,7 @@ void test_energy_short_refusals() {
   for (size_t i = 0; i < sizeof(heads) / sizeof(heads[0]); i++) {
     const uint8_t head = heads[i];
     mock_millis = 0;
-    Rig r(true);
+    Rig r;
     esphome::sensor::Sensor energy;
     r.publisher.set_energy_sensor(&energy);
     r.publisher.publish_energy(energy_sample(12.5f));
@@ -614,7 +609,7 @@ void test_energy_short_refusals() {
       mock_millis += 3000;
       r.drain(20);
     }
-    TEST_ASSERT(r.sent.size() == 6 && energy.state == 12.5f && energy.publish_count == 1,
+    TEST_ASSERT(r.sent.size() == 4 && energy.state == 12.5f && energy.publish_count == 1,
                 "Valid refusal or timeout releases the queue without inventing a zero counter");
     mock_millis += 60000;
     r.telemetry.poll();
@@ -635,7 +630,7 @@ void test_energy_short_refusals() {
 void test_energy_object_validation() {
   for (int kind = 0; kind < 8; kind++) {
     mock_millis = 0;
-    Rig r(true);
+    Rig r;
     esphome::sensor::Sensor energy;
     r.publisher.set_energy_sensor(&energy);
     r.telemetry.start();
@@ -665,7 +660,7 @@ void test_energy_object_validation() {
 void test_owned_replies_do_not_answer_other_commands() {
   for (bool wildcard : {true, false}) {
     mock_millis = 0;
-    Rig r(true);
+    Rig r;
     int energy_callbacks = 0, other_callbacks = 0;
     r.transport.send_class10_object_read(87, 1, 232, 1, [&](bool ok, const uint8_t *, size_t) {
       if (ok) energy_callbacks++;
@@ -710,7 +705,7 @@ void test_owned_replies_do_not_answer_other_commands() {
   }
   // Strict full-type matching also applies without an owned-type registration.
   mock_millis = 0;
-  Rig r(true);
+  Rig r;
   bool history = false;
   const uint8_t other[] = {0x0A, 3, 88, 0, 1};
   r.transport.send_apdu_command(other, sizeof(other), 0xE801, 3,
@@ -727,7 +722,7 @@ void test_owned_replies_do_not_answer_other_commands() {
 void test_energy_timeout_and_late_reply_guards() {
   for (bool wildcard : {true, false}) {
     mock_millis = 0;
-    Rig r(true);
+    Rig r;
     int energy_callbacks = 0, other_callbacks = 0;
     r.transport.send_class10_object_read(87, 1, 232, 1, [&](bool ok, const uint8_t *p, size_t) {
       if (!ok && p == nullptr) energy_callbacks++;
@@ -749,7 +744,7 @@ void test_energy_timeout_and_late_reply_guards() {
   }
   for (bool guard_expired : {false, true}) {
     mock_millis = 0;
-    Rig r(true);
+    Rig r;
     bool set_completed = false, set_ok = false;
     r.transport.send_class10_object_read(87, 1, 232, 1, [](bool, const uint8_t *, size_t) {});
     r.drain(52);
@@ -778,14 +773,14 @@ void test_energy_timeout_and_late_reply_guards() {
 
 void test_energy_timeout_retries_on_cadence() {
   mock_millis = 0;
-  Rig r(true);
+  Rig r;
   esphome::sensor::Sensor energy;
   r.publisher.set_energy_sensor(&energy);
   r.publisher.publish_energy(energy_sample(12.5f));
   r.telemetry.start();
   r.telemetry.poll();
   r.drain(60);
-  TEST_ASSERT(r.sent.size() == 6 && energy.publish_count == 1,
+  TEST_ASSERT(r.sent.size() == 4 && energy.publish_count == 1,
               "Energy timeout releases legacy telemetry and preserves the last sample");
   mock_millis += 60000;
   r.telemetry.poll();
@@ -875,7 +870,7 @@ void test_late_owned_reply_pays_its_own_debt() {
   const auto ack = with_crc({0x24, 5, 0xF8, 0xE7, 0x0A, 1, 0, 0, 0});
   {
     mock_millis = 0;
-    Rig r(true);
+    Rig r;
     bool done = false, ok = false;
     r.transport.send_class10_object_read(87, 1, 232, 1, [](bool, const uint8_t *, size_t) {});
     r.drain(52);  // Energy read times out: one owed reply, recorded by an owned read.
@@ -894,7 +889,7 @@ void test_late_owned_reply_pays_its_own_debt() {
   }
   {
     mock_millis = 0;
-    Rig r(true);
+    Rig r;
     bool a_done = false, b_done = false, c_done = false, c_ok = false;
     r.transport.send_class10_object_read(87, 1, 232, 1, [](bool, const uint8_t *, size_t) {});
     r.drain(52);
@@ -931,7 +926,7 @@ void test_late_owned_reply_pays_its_own_debt() {
 }
 
 void test_energy_and_fault_reads_share_the_transport() {
-  Rig r;
+  FaultRig r;
   esphome::sensor::Sensor energy;
   r.publisher.set_energy_sensor(&energy);
   r.telemetry.set_energy_update_interval(1000);

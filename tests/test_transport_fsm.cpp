@@ -4,6 +4,7 @@
 #include <string>
 #include <algorithm>
 #include <functional>
+#include <utility>
 #include "fixture_crc.h"
 #include "../components/alpha_hwr/transport.h"
 #include "../components/alpha_hwr/frame_builder.h"
@@ -202,6 +203,39 @@ void test_missing_write_callback_drops_the_command() {
               "the command is failed rather than queued forever against a null writer");
 }
 
+void test_queued_packet_ownership() {
+  esphome::alpha_hwr::core::Transport transport;
+  std::vector<uint8_t> packet(11, 0xAA);
+  const uint8_t *buffer = packet.data();
+  bool reused = false;
+  int failures = 0;
+  transport.set_write_callback([&](const uint8_t *data, size_t len) {
+    reused = data == buffer && len == 11;
+    return false;
+  });
+  transport.send_command(std::move(packet), 0, 0, [&](bool ok, const uint8_t *, size_t) {
+    if (!ok) failures++;
+  });
+  mock_millis += 51;
+  transport.loop();
+  TEST_ASSERT(reused, "A moved packet reaches the writer without another buffer allocation");
+  TEST_ASSERT(failures == 1, "The queued callback survives the move and receives the write failure once");
+}
+
+void test_registered_handler_header_order() {
+  esphome::alpha_hwr::core::Transport transport;
+  // Type 303 v1 has header words 0x0001 and 0x2F01, in that order on the wire.
+  int calls = 0;
+  transport.register_response_handler(0x0001, 0x2F01, [&](const uint8_t *data, size_t len) {
+    if (len == 10 && data[2] == 7 && data[3] == 2) calls++;
+  });
+  auto reply = with_crc({0x24, 18, 0xF8, 0xE7, 10, 14, 0, 1, 0x2F, 1,
+                         0, 0, 7, 2, 0, 2, 0, 0, 0, 0, 0, 0});
+  transport.on_notification(reply.data(), reply.size());
+  transport.on_notification(reply.data(), reply.size());
+  TEST_ASSERT(calls == 1, "Registered handler matches the wire order once and receives the size-prefixed body");
+}
+
 void test_transport_chunking() {
   std::cout << "\n=== Testing Transport BLE Chunking ===" << std::endl;
   esphome::alpha_hwr::core::Transport transport;
@@ -215,12 +249,15 @@ void test_transport_chunking() {
   // Create a 53-byte payload (e.g. Schedule write packet)
   std::vector<uint8_t> large_packet(53, 0xAA);
   transport.send_command(large_packet);
+  TEST_ASSERT(large_packet.size() == 53, "A caller can reuse its packet after sending an lvalue");
+  large_packet.assign(53, 0xBB);
 
   // Tick 1: Advance time by 50ms so pacing allows the first chunk, then loop
   mock_millis += 50;
   transport.loop();
   TEST_ASSERT(sent_chunks.size() == 1, "First chunk sent immediately after initial pacing");
   TEST_ASSERT(sent_chunks[0].size() == 20, "First chunk is exactly 20 bytes");
+  TEST_ASSERT(sent_chunks[0] == std::vector<uint8_t>(20, 0xAA), "Later caller edits leave queued bytes intact");
 
   // Tick 2 (no time passed): Should NOT send second chunk yet due to 50ms pacing
   transport.loop();
@@ -2062,6 +2099,8 @@ void test_an_undeclared_class10_set_is_not_handed_a_short_ack() {
 }
 
 int main() {
+  test_queued_packet_ownership();
+  test_registered_handler_header_order();
   test_reassembly_continuation_0x24();
   test_reassembly_continuation_0x27();
   test_reassembly_stale_partial_recovers();

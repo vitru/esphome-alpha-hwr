@@ -155,8 +155,6 @@ class TelemetryService {
   void poll_energy_();
   void set_energy_read_state_(EnergyReadState state, const char* reason = "no valid response");
 
-  void handle_control_status(const uint8_t* body, size_t len);
-
 #ifdef USE_TEXT_SENSOR
   // Only one type-570 request may be outstanding. After an ambiguous failure
   // retry that same instance alone, once the late-reply window has elapsed.
