@@ -9,6 +9,7 @@
 #include "telemetry_service.h"
 
 #include <cinttypes>
+#include <utility>
 
 #include "transport.h"
 #include "codec.h"
@@ -68,14 +69,13 @@ bool TelemetryService::is_running() const {
 }
 
 void TelemetryService::send_read_request(uint32_t register_addr) {
-  // Build the read packet using frame_builder
-  uint8_t packet_raw[11];  // Class 10 read packets are always 11 bytes
-  protocol::build_class10_read(register_addr, packet_raw);
+  std::vector<uint8_t> packet(11);  // Class 10 read packets are always 11 bytes
+  protocol::build_class10_read(register_addr, packet.data());
   
   ESP_LOGV(TAG, "Queueing READ request for register 0x%06" PRIX32, register_addr);
   
   // Telemetry replies are routed by object type in on_packet().
-  this->transport_.send_command(std::vector<uint8_t>(packet_raw, packet_raw + sizeof(packet_raw)));
+  this->transport_.send_command(std::move(packet));
 }
 
 void TelemetryService::poll() {

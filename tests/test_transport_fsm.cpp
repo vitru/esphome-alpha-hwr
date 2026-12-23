@@ -1738,45 +1738,45 @@ void test_the_reply_debt_is_paid_down_and_expires() {
   }
 }
 
-// ── An APDU larger than a telegram is refused, not built past the buffer ────
-// The size ceilings are the protocol's: a telegram is at most 259 bytes and its
-// PDU at most 253 (App. Prog. Manual, "Short form technical specification").
-// build_geni_packet used to test `length > 255` instead -- the widest value the
-// length byte can hold -- and a frame is `length + 4` bytes, so an accepted
-// length of 255 wrote 259 bytes into the 256-byte buffer send_apdu_command
-// declared. Nothing built an APDU that large, which is why it survived; the
-// ceiling sitting above the buffer is the defect either way.
-//
-// Driven through send_apdu_command because that is where the buffer lives. ASan
-// is what makes the oversize case an assertion about memory and not just about
-// a return value -- the suite runs under it in CI.
+// The outbound builder caps DA + SA + APDU at 253 bytes. Exercise both
+// sides of the limit through the queue, including the CRC on the last chunk.
 void test_an_oversize_apdu_is_refused() {
-  std::cout << "\n=== An APDU too large for a telegram is refused ===" << std::endl;
+  std::cout << "\n=== Outbound APDU size limits ===" << std::endl;
   esphome::alpha_hwr::core::Transport transport;
-  int writes = 0;
-  transport.set_write_callback([&](const uint8_t *, size_t) -> bool { writes++; return true; });
+  std::vector<uint8_t> sent;
+  transport.set_write_callback([&](const uint8_t *data, size_t len) {
+    sent.insert(sent.end(), data, data + len);
+    return true;
+  });
 
-  // One byte past what a PDU may carry: DA + SA + APDU must fit MAX_PDU_LEN.
-  std::vector<uint8_t> too_big(esphome::alpha_hwr::protocol::MAX_PDU_LEN - 1, 0xAA);
-  int cb_calls = 0;
-  bool cb_success = true;
-  transport.send_apdu_command(too_big.data(), too_big.size(), 0, 0,
-                              [&](bool ok, const uint8_t *, size_t) { cb_calls++; cb_success = ok; });
-  TEST_ASSERT(cb_calls == 1 && !cb_success,
-              "the caller is told immediately rather than waiting out a timeout for a "
-              "command that was never queued");
-  transport.loop();
-  TEST_ASSERT(writes == 0, "and nothing reached the wire");
+  std::vector<uint8_t> too_big(252, 0xAA);
+  for (size_t len : {too_big.size(), SIZE_MAX}) {
+    int calls = 0;
+    bool failed = false;
+    transport.send_apdu_command(too_big.data(), len, 0, 0, [&](bool ok, const uint8_t *data, size_t size) {
+      calls++;
+      failed = !ok && data == nullptr && size == 0;
+    });
+    TEST_ASSERT(calls == 1 && failed, "oversize APDU fails immediately, even if adding the header would wrap");
+    transport.loop();
+    TEST_ASSERT(sent.empty(), "nothing reached the wire");
+  }
 
-  // The largest APDU that IS legal still builds, and its telegram is longer than
-  // the 256 bytes the buffer used to be -- which is the case that overflowed.
-  std::vector<uint8_t> biggest(esphome::alpha_hwr::protocol::MAX_PDU_LEN - 2, 0xBB);
-  cb_calls = 0;
-  transport.send_apdu_command(biggest.data(), biggest.size(), 0, 0,
-                              [&](bool, const uint8_t *, size_t) { cb_calls++; });
-  TEST_ASSERT(cb_calls == 0, "the largest legal APDU is accepted, not refused");
+  // The largest accepted telegram spans several BLE writes.
+  std::vector<uint8_t> biggest(251, 0xBB);
+  std::vector<uint8_t> expected = {0x27, 253, 0xE7, 0xF8};
+  expected.insert(expected.end(), biggest.begin(), biggest.end());
+  expected.resize(expected.size() + 2);
+  transport.send_apdu_command(biggest.data(), biggest.size(), 0, 0, nullptr);
   for (int i = 0; i < 40; i++) { mock_millis += 20; transport.loop(); }
-  TEST_ASSERT(writes > 0, "and it is sent");
+  TEST_ASSERT(sent == with_crc(expected), "all 257 bytes including the header and CRC are sent in order");
+
+  using esphome::alpha_hwr::protocol::build_geni_packet;
+  std::vector<uint8_t> empty(6, 0);
+  TEST_ASSERT(build_geni_packet(0xE7, 0xF8, nullptr, 1, empty.data()) == 0 && empty[0] == 0,
+              "a missing payload is refused before writing the header");
+  TEST_ASSERT(build_geni_packet(0xE7, 0xF8, nullptr, 0, empty.data()) == empty.size() &&
+              empty == with_crc({0x27, 2, 0xE7, 0xF8, 0, 0}), "an empty APDU still builds a complete frame");
 }
 
 void test_a_refused_class10_write_reports_failure() {

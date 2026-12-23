@@ -245,23 +245,11 @@ void Transport::send_apdu_command(const uint8_t* apdu, size_t apdu_len,
                                   CommandCallback callback, uint32_t timeout_ms,
                                   bool allow_register_read, bool expect_short_ack,
                                   bool quiet_timeout, bool expect_short_read_refusal, bool require_object_reply) {
-  // Sized to the protocol's maximum telegram, not to a round number. A GENIbus
-  // telegram is at most 259 bytes (App. Prog. Manual, "Short form technical
-  // specification"): start delimiter, length, DA, SA, up to MAX_PDU_LEN of PDU,
-  // and two CRC bytes. This was 256, three short of a legal frame, and
-  // build_geni_packet's guard was on what the length byte could hold rather
-  // than on what the protocol allows -- so between them a large APDU would have
-  // been built past the end of this array.
-  uint8_t packet_raw[protocol::MAX_TELEGRAM_LEN];
-  // build_geni_packet fills in the destination and source addresses (0xE7/0xF8)
-  size_t packet_len = protocol::build_geni_packet(
-      protocol::SERVICE_ID_HIGH, protocol::SOURCE_ADDRESS,
-      apdu, apdu_len, packet_raw);
-
-  if (packet_len == 0) {
-    // APDU too large to fit in a single GENI frame (build_geni_packet returns 0).
-    // Fail fast instead of queuing an empty command that would never be sent
-    // or matched, leaving the caller waiting until timeout.
+  // Build directly in the queued buffer. An oversized APDU gets a zero
+  // size before allocation and fails the callback without entering the queue.
+  std::vector<uint8_t> packet(protocol::geni_packet_size(apdu_len));
+  if (packet.empty() || protocol::build_geni_packet(protocol::SERVICE_ID_HIGH, protocol::SOURCE_ADDRESS,
+                                                    apdu, apdu_len, packet.data()) != packet.size()) {
     ESP_LOGE(TAG, "send_apdu_command: failed to build GENI frame (apdu_len=%zu)", apdu_len);
     if (callback) {
       callback(false, nullptr, 0);
@@ -269,8 +257,6 @@ void Transport::send_apdu_command(const uint8_t* apdu, size_t apdu_len,
     return;
   }
 
-  std::vector<uint8_t> packet(packet_raw, packet_raw + packet_len);
-  
   this->send_command(std::move(packet), expect_type_low_ver, expect_type_high, std::move(callback), timeout_ms,
                      allow_register_read, expect_short_ack, quiet_timeout,
                      expect_short_read_refusal, require_object_reply);

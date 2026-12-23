@@ -1447,10 +1447,9 @@ MUTATIONS=(
 # not the write that was rushed but the one after it, which is why it needs an
 # entry rather than an argument.
 "set-ack-timeout-is-zero|components/alpha_hwr/transport.h|  static constexpr uint32_t SET_ACK_TIMEOUT_MS = 400;|  static constexpr uint32_t SET_ACK_TIMEOUT_MS = 0;"
-# The telegram size ceilings are the protocol's, and the buffer has to hold the
-# largest legal one: MAX_PDU_LEN yields a 257-byte telegram, which did not fit
-# the 256-byte buffers callers declared.
-"builder-cap-is-the-length-byte-not-the-pdu|components/alpha_hwr/frame_builder.cpp|  if (length > protocol::MAX_PDU_LEN) {|  if (length > 255) {"
+# Raising the outbound builder's historical limit to the length byte's
+# maximum would also accept the two APDU sizes it currently refuses.
+"builder-cap-is-the-length-byte-not-the-pdu|components/alpha_hwr/frame_builder.h|  return apdu_len <= MAX_PDU_LEN - 2 ? apdu_len + 6 : 0;|  return apdu_len <= MAX_PDU_LEN ? apdu_len + 6 : 0;"
 # The pre-#208 match condition. A 0xC1 or 0x41 refusal fails this test, falls
 # past the len >= 11 floor, and dies by 3 s timeout instead of being reported.
 "short-ack-matches-only-the-two-known-heads|components/alpha_hwr/transport.cpp|    const bool short_ack_shape = awaiting_short_ack && valid_short_reply;|    const bool short_ack_shape = awaiting_short_ack && valid_short_reply && (data[5] == 0x01 || data[5] == 0x81);"

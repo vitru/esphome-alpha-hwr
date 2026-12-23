@@ -23,6 +23,13 @@
 
 using namespace esphome::alpha_hwr::protocol;
 
+// Keep the validity flags together so each float does not cost another
+// three bytes of padding. These are in-memory snapshots, not wire layouts.
+static_assert(sizeof(MotorStateTelemetry) <= 36, "Motor snapshot grew");
+static_assert(sizeof(FlowPressureTelemetry) <= 20, "Flow snapshot grew");
+static_assert(sizeof(TemperatureTelemetry) <= 16, "Temperature snapshot grew");
+static_assert(sizeof(EnergyTelemetry) <= 12, "Energy snapshot grew");
+
 int tests_passed = 0;
 int tests_failed = 0;
 
@@ -177,8 +184,25 @@ static void test_motor_fields_respect_the_object_window() {
               "Runt object windows contain no motor fields");
 }
 
+static void test_empty_snapshots() {
+  std::cout << "\n=== Fresh telemetry snapshots have no readings ===" << std::endl;
+  MotorStateTelemetry motor;
+  FlowPressureTelemetry flow;
+  TemperatureTelemetry temp;
+  EnergyTelemetry energy;
+  TEST_ASSERT(!motor.has_voltage_ac && !motor.has_voltage_dc && !motor.has_current && !motor.has_power &&
+              !motor.has_dc_power && !motor.has_speed && !motor.has_converter_temp,
+              "no motor fields are valid by default");
+  TEST_ASSERT(!flow.has_flow && !flow.has_head && !flow.has_inlet_pressure && !flow.has_outlet_pressure,
+              "no flow or pressure fields are valid by default");
+  TEST_ASSERT(!temp.has_media_temp && !temp.has_pcb_temp && !temp.has_control_box_temp,
+              "no temperature fields are valid by default");
+  TEST_ASSERT(!energy.has_energy && !energy.has_power, "no energy fields are valid by default");
+}
+
 int main() {
   std::cout << "Running Telemetry Units Tests..." << std::endl;
+  test_empty_snapshots();
   test_motor_state_units();
   test_motor_fields_respect_the_object_window();
   test_dc_power_from_captured_frame();

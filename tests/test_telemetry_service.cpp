@@ -123,12 +123,14 @@ void test_poll_and_fault_identity() {
   r.receive(fault_frame({77}));
   TEST_ASSERT(r.warnings.has_state() && r.warnings.state != r.alarms.state,
               "Identically typed warning reply is published into the correct entity");
-  const std::vector<uint32_t> expected = {0x570045, 0x5D0122, 0x5D012C, 0x580000, 0x58000B};
-  std::vector<uint32_t> actual;
-  for (const auto& frame : r.sent) {
-    actual.push_back((uint32_t(frame[6]) << 16) | (uint32_t(frame[7]) << 8) | frame[8]);
-  }
-  TEST_ASSERT(actual == expected, "Documented request set is preserved");
+  const std::vector<std::vector<uint8_t>> expected = {
+      with_crc({0x27, 7, 0xE7, 0xF8, 0x0A, 3, 0x57, 0, 0x45, 0, 0}),
+      with_crc({0x27, 7, 0xE7, 0xF8, 0x0A, 3, 0x5D, 1, 0x22, 0, 0}),
+      with_crc({0x27, 7, 0xE7, 0xF8, 0x0A, 3, 0x5D, 1, 0x2C, 0, 0}),
+      with_crc({0x27, 7, 0xE7, 0xF8, 0x0A, 3, 0x58, 0, 0x00, 0, 0}),
+      with_crc({0x27, 7, 0xE7, 0xF8, 0x0A, 3, 0x58, 0, 0x0B, 0, 0}),
+  };
+  TEST_ASSERT(r.sent == expected, "Queued reads preserve the complete frames, CRCs and poll order");
   r.telemetry.poll(); r.drain(); r.receive(fault_frame({})); r.drain(); r.receive(fault_frame({}));
   TEST_ASSERT(r.alarms.state == "None" && r.warnings.state == "None", "Valid empty arrays clear faults");
   r.telemetry.stop(); r.sent.clear(); r.telemetry.poll(); r.drain();

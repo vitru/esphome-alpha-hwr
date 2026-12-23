@@ -50,37 +50,25 @@ namespace protocol {
  * Decoded motor state telemetry.
  * 
  * Contains electrical and mechanical motor data from register-read responses.
+ * Group floats and validity flags in each snapshot to avoid padding between
+ * each bool and the next float on ESP32.
  */
 struct MotorStateTelemetry {
-  bool has_voltage_ac;
-  float voltage_ac_v;
-  
-  bool has_voltage_dc;
-  float voltage_dc_v;
-  
-  bool has_current;
-  float current_a;
-  
-  bool has_power;
-  float power_w;
-  
-  bool has_dc_power;
-  float dc_power_w;
+  float voltage_ac_v{0};
+  float voltage_dc_v{0};
+  float current_a{0};
+  float power_w{0};
+  float dc_power_w{0};
+  float speed_rpm{0};
+  float converter_temperature_c{0};
 
-  bool has_speed;
-  float speed_rpm;
-  
-  bool has_converter_temp;
-  float converter_temperature_c;
-
-  MotorStateTelemetry() 
-    : has_voltage_ac(false), voltage_ac_v(0),
-      has_voltage_dc(false), voltage_dc_v(0),
-      has_current(false), current_a(0),
-      has_power(false), power_w(0),
-      has_dc_power(false), dc_power_w(0),
-      has_speed(false), speed_rpm(0),
-      has_converter_temp(false), converter_temperature_c(0) {}
+  bool has_voltage_ac{false};
+  bool has_voltage_dc{false};
+  bool has_current{false};
+  bool has_power{false};
+  bool has_dc_power{false};
+  bool has_speed{false};
+  bool has_converter_temp{false};
 };
 
 /**
@@ -91,57 +79,39 @@ struct MotorStateTelemetry {
  * documented system totals but is not wired to a separate ESPHome entity.
  */
 struct EnergyTelemetry {
-  bool has_energy;
-  float energy_kwh;
+  float energy_kwh{0};
+  float power_w{0};
 
-  bool has_power;
-  float power_w;
-
-  EnergyTelemetry()
-    : has_energy(false), energy_kwh(0),
-      has_power(false), power_w(0) {}
+  bool has_energy{false};
+  bool has_power{false};
 };
 
 /**
  * Decoded flow and pressure telemetry.
  */
 struct FlowPressureTelemetry {
-  bool has_flow;
-  float flow_m3h;
-  
-  bool has_head;
-  float head_m;
-  
-  bool has_inlet_pressure;
-  float inlet_pressure_bar;
-  
-  bool has_outlet_pressure;
-  float outlet_pressure_bar;
+  float flow_m3h{0};
+  float head_m{0};
+  float inlet_pressure_bar{0};
+  float outlet_pressure_bar{0};
 
-  FlowPressureTelemetry()
-    : has_flow(false), flow_m3h(0),
-      has_head(false), head_m(0),
-      has_inlet_pressure(false), inlet_pressure_bar(0),
-      has_outlet_pressure(false), outlet_pressure_bar(0) {}
+  bool has_flow{false};
+  bool has_head{false};
+  bool has_inlet_pressure{false};
+  bool has_outlet_pressure{false};
 };
 
 /**
  * Decoded temperature telemetry.
  */
 struct TemperatureTelemetry {
-  bool has_media_temp;
-  float media_temperature_c;
-  
-  bool has_pcb_temp;
-  float pcb_temperature_c;
-  
-  bool has_control_box_temp;
-  float control_box_temperature_c;
+  float media_temperature_c{0};
+  float pcb_temperature_c{0};
+  float control_box_temperature_c{0};
 
-  TemperatureTelemetry()
-    : has_media_temp(false), media_temperature_c(0),
-      has_pcb_temp(false), pcb_temperature_c(0),
-      has_control_box_temp(false), control_box_temperature_c(0) {}
+  bool has_media_temp{false};
+  bool has_pcb_temp{false};
+  bool has_control_box_temp{false};
 };
 
 /**

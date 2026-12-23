@@ -42,7 +42,9 @@
 
 - Transport now moves newly built packets and callbacks into the command
   queue, reducing heap allocations during polling and writes. Callers that
-  reuse a packet still get an independent queued copy.
+  reuse a packet still get an independent queued copy. Frames are built
+  directly in the queue's packet buffer, eliminating a 259-byte temporary
+  stack buffer. Telemetry snapshots group validity flags to reduce padding.
 
 - **Start Count and Operating Hours now use `total_increasing`**, matching
   Power-on Hours and cumulative energy. Existing Home Assistant installations
