@@ -8,6 +8,7 @@
 #include "esphome/core/log.h"
 #include "esphome/core/hal.h"
 #include "alloc_compat.h"  // format_hex_pretty; see the header for the version guard
+#include "codec.h"
 #include "frame_builder.h"
 #include "frame_parser.h"
 #include "response_match.h"
@@ -178,6 +179,15 @@ void Transport::loop() {
           ESP_LOGD(TAG, "Command timeout (unanswered; the readback decides) awaiting type %u v%u (now=%" PRIu32 ", timestamp=%" PRIu32 ", timeout=%" PRIu32 ")",
                    (unsigned) protocol::apdu_object_type(cmd.expect_type_high, cmd.expect_type_low_ver),
                    (unsigned) protocol::apdu_object_version(cmd.expect_type_low_ver),
+                   now, cmd.timestamp_ms, cmd.timeout_ms);
+        } else if (cmd.packet.size() == 11 && cmd.packet[4] == protocol::CLASS_10 && cmd.packet[5] == 0x03) {
+          // A Class 10 GET with a three-byte address names the instance the
+          // reply omits. Alarms (88/0) and warnings (88/11) both answer 570 v1.
+          ESP_LOGW(TAG, "Command timeout awaiting type %u v%u for Object %u/%u "
+                        "(now=%" PRIu32 ", timestamp=%" PRIu32 ", timeout=%" PRIu32 ")",
+                   (unsigned) protocol::apdu_object_type(cmd.expect_type_high, cmd.expect_type_low_ver),
+                   (unsigned) protocol::apdu_object_version(cmd.expect_type_low_ver),
+                   (unsigned) cmd.packet[6], (unsigned) protocol::decode_uint16_be(cmd.packet.data(), 7),
                    now, cmd.timestamp_ms, cmd.timeout_ms);
         } else {
           // This is the line #253 quoted as `Command timeout waiting for

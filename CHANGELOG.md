@@ -40,6 +40,10 @@
 
 ### Changed
 
+- Class 10 object read timeout warnings now include the requested object and
+  sub-ID, distinguishing alarms (88/0) from warnings (88/11) even though both
+  return type 570 v1.
+
 - Transport now moves newly built packets and callbacks into the command
   queue, reducing heap allocations during polling and writes. Callers that
   reuse a packet still get an independent queued copy. Frames are built
